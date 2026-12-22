@@ -48,7 +48,7 @@ Pass options as lazy.nvim's `opts`, or call `setup()` in `init.lua`. The default
 
 ```lua
 require("minimap").setup({
-  codewindow = { minimap_width = 20 }, -- see lua/minimap/codewindow/config.lua
+  codewindow = { minimap_width = 20 }, -- see lua/minimap/codewindow.lua
   keybinds = true,                     -- <leader>mo/mc/mm open, close, toggle; mf focus
   label_color = "#ffffff",
   mouse = true,                        -- click/drag to scroll
@@ -65,4 +65,4 @@ The git colors are the highlight groups `MinimapGitAdd`, `MinimapGitChange` and 
 
 ## License
 
-MIT. The bundled codewindow.nvim is MIT licensed too, copyright (c) 2024 gorbit99: see `lua/minimap/codewindow/LICENSE`.
+MIT. The bundled codewindow.nvim is MIT licensed too, copyright (c) 2024 gorbit99: see the top of `lua/minimap/codewindow.lua`.

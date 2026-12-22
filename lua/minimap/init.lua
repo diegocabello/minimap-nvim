@@ -1,4 +1,4 @@
--- A minimap on the editor's right edge, drawn by codewindow.nvim (bundled in codewindow/), with:
+-- A minimap on the editor's right edge, drawn by codewindow.nvim (bundled in codewindow.lua), with:
 --   * real columns reserved for it (an empty split it covers), so text wraps before it;
 --   * labels on its border: the source lines it covers, and the editor's first,
 --     last and cursor lines at their rows;
@@ -10,7 +10,7 @@ local M = {}
 local api = vim.api
 
 M.config = {
-  -- The drawing itself; every option is in codewindow/config.lua.
+  -- The drawing itself; every option is at the top of codewindow.lua.
   codewindow = {
     auto_enable = true,
     minimap_width = 20,
@@ -49,7 +49,7 @@ local function filler_win()
 end
 
 local function ensure_filler()
-  local ok, cw_win = pcall(require, "minimap.codewindow.window")
+  local ok, cw_win = pcall(require, "minimap.codewindow")
   local mm = ok and cw_win.get_minimap_window() or nil
   local want = mm ~= nil and api.nvim_win_is_valid(mm.window)
   local fw = filler_win()
@@ -59,7 +59,7 @@ local function ensure_filler()
   end
   -- minimap outer width (codewindow pads width by 4, border adds 2); codewindow pins it one
   -- column in from the right edge, which offsets the separator column we don't count
-  local width = require("minimap.codewindow.config").get().minimap_width + 4 + 2
+  local width = require("minimap.codewindow").get_config().minimap_width + 4 + 2
   if fw then
     if api.nvim_win_get_width(fw) ~= width then api.nvim_win_set_width(fw, width) end
     return
@@ -121,7 +121,7 @@ local function git_draw(mm)
   end
 
   local last = api.nvim_buf_line_count(mm.buffer) - 1
-  local text_end = 2 + require("minimap.codewindow.config").get().minimap_width
+  local text_end = 2 + require("minimap.codewindow").get_config().minimap_width
   for row, cells in pairs(rows) do
     for col, cell in pairs(cells) do
       if row <= last then
@@ -177,14 +177,14 @@ local function search_draw(mm)
   api.nvim_buf_clear_namespace(mm.buffer, search_ns, 0, -1)
   if not pattern then return end
 
-  local config = require("minimap.codewindow.config").get()
-  local utils = require("minimap.codewindow.utils")
+  local config = require("minimap.codewindow").get_config()
+  local utils = require("minimap.codewindow")
   local cell_width = config.width_multiplier * 2 -- characters of the source in one minimap cell
   local limit, tabstop = config.minimap_width * cell_width, vim.bo[buf].tabstop
   local last_row = api.nvim_buf_line_count(mm.buffer) - 1
   local total = math.min(region.last, api.nvim_buf_line_count(buf))
   local seen, count = {}, 0
-  local lines = utils.get_lines(buf, region.first, total, config)
+  local lines = utils.get_lines(buf, region.first, total)
   for from = region.first + 1, total, 1000 do
     local ok, matches = pcall(vim.fn.matchbufline, buf, pattern, from, math.min(from + 999, total))
     if not ok then return end
@@ -226,7 +226,7 @@ end
 
 local function update()
   ensure_filler()
-  local ok, cw_win = pcall(require, "minimap.codewindow.window")
+  local ok, cw_win = pcall(require, "minimap.codewindow")
   if not ok then return end
   local mm = cw_win.get_minimap_window()
   if not mm or not api.nvim_win_is_valid(mm.window) or not api.nvim_win_is_valid(mm.parent_win)
@@ -254,7 +254,7 @@ local function update()
   -- Cursor label: the cursor's buffer line, on the minimap row that holds the cursor
   -- (same mapping codewindow uses to draw its minimap cursor).
   local cur_line = api.nvim_win_get_cursor(mm.parent_win)[1]
-  local _, cur_y = require("minimap.codewindow.utils").buf_to_minimap(1, cur_line)
+  local _, cur_y = require("minimap.codewindow").buf_to_minimap(1, cur_line)
   local cur_row = math.min(cur_y - 1, mm_lines - 1)
   for i, m in ipairs({ { top_row, topline }, { bot_row, botline }, { cur_row, cur_line } }) do
     local text = m[2] .. " "
@@ -296,7 +296,7 @@ local function update()
     { first:sub(1, 1), hl }, "─", "┐", "│", "┘", "─", { last:sub(1, 1), hl }, "│",
   }
   -- codewindow re-applies config.window_border on every scroll; keep it in sync
-  pcall(function() require("minimap.codewindow.config").get().window_border = border end)
+  pcall(function() require("minimap.codewindow").get_config().window_border = border end)
   local title = first:sub(2) .. " "
   local footer = last:sub(2) .. " "
 
@@ -325,7 +325,7 @@ local held = false -- dragging
 
 -- The minimap, and the row of it (from 0) the mouse is on; nil if it is not on it, unless dragging.
 local function row_at_mouse()
-  local ok, cw_win = pcall(require, "minimap.codewindow.window")
+  local ok, cw_win = pcall(require, "minimap.codewindow")
   if not ok then return nil end
   local mm = cw_win.get_minimap_window()
   if not mm or not api.nvim_win_is_valid(mm.window) or not api.nvim_win_is_valid(mm.parent_win) then
@@ -359,12 +359,12 @@ local function mouse(key)
       held = false
       return ""
     end
-    local place = require("minimap.codewindow.place")
+    local place = require("minimap.codewindow")
     local first
     if key == "<LeftMouse>" then
-      held, first = true, place.grab(mm, row)
+      held, first = true, place.grab(row)
     else
-      first = place.drag(mm, row)
+      first = place.drag(row)
       if key == "<LeftRelease>" then
         held = false
         place.release()
@@ -383,17 +383,17 @@ end
 -- Off stays off: codewindow reopens it on entering a buffer while auto_enable is set.
 
 function M.on()
-  require("minimap.codewindow.config").get().auto_enable = M.config.codewindow.auto_enable or true
+  require("minimap.codewindow").get_config().auto_enable = M.config.codewindow.auto_enable or true
   require("minimap.codewindow").open_minimap()
   vim.schedule(update)
 end
 function M.off()
-  require("minimap.codewindow.config").get().auto_enable = false
+  require("minimap.codewindow").get_config().auto_enable = false
   require("minimap.codewindow").close_minimap()
   vim.schedule(update)
 end
 function M.toggle()
-  local ok, cw_win = pcall(require, "minimap.codewindow.window")
+  local ok, cw_win = pcall(require, "minimap.codewindow")
   local mm = ok and cw_win.get_minimap_window() or nil
   if mm and api.nvim_win_is_valid(mm.window) then M.off() else M.on() end
 end
@@ -409,7 +409,7 @@ function M.setup(config)
   local codewindow = require("minimap.codewindow")
   if M.config.codewindow.use_lsp == nil then M.config.codewindow.use_lsp = M.config.diagnostics end
   if M.config.codewindow.max_kb == nil then M.config.codewindow.max_kb = M.config.max_kb end
-  require("minimap.codewindow.text").on_drawn = function() vim.schedule(update) end
+  codewindow.on_drawn = function() vim.schedule(update) end
   codewindow.setup(M.config.codewindow)
   if M.config.keybinds then codewindow.apply_default_keybinds() end
 
