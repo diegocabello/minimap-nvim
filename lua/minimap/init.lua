@@ -176,7 +176,7 @@ end
 -- Click and drag -------------------------------------------------------------------
 -- The minimap float has mouse=false, so clicks fall through to the editor; they are
 -- caught by screen position instead. While it moves the editor, vim.g.scrolling is
--- set, so other plugins (svg-nvim) treat that cursor move as scrolling.
+-- set, so other plugins can treat that cursor move as scrolling.
 
 local dragging = false
 local drag_top = 1
