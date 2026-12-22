@@ -74,6 +74,7 @@ local function ensure_filler()
   wo.number, wo.relativenumber, wo.cursorline, wo.winfixwidth = false, false, false, true
   wo.signcolumn, wo.foldcolumn, wo.statuscolumn = "no", "0", ""
   wo.fillchars = "eob: "
+  api.nvim_set_option_value("statusline", " ", { win = fw, scope = "local" })
 end
 
 -- Git changes --------------------------------------------------------------------

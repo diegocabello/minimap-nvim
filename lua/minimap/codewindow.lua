@@ -703,27 +703,42 @@ function M.close_minimap()
   window = nil
 end
 
-local function get_window_config(current_window)
-  -- the editor's height, with its winbar if it has one
-  local minimap_height = vim.fn.winheight(current_window) + vim.fn.getwininfo(current_window)[1].winbar
-  if config.max_minimap_height then
-    minimap_height = math.min(minimap_height, config.max_minimap_height)
+-- The row the minimap starts at and its height: those of the empty split it covers, which is as
+-- high as the screen, however the editor is split; before there is one, what it will get.
+local function screen_column()
+  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if vim.w[w].minimap_filler then
+      local info = vim.fn.getwininfo(w)[1]
+      return info.winrow - 1, info.height + info.winbar
+    end
   end
+  local tabline = vim.o.showtabline == 2 or (vim.o.showtabline == 1 and vim.fn.tabpagenr('$') > 1)
+  local row = tabline and 1 or 0
+  return row, vim.o.lines - row - vim.o.cmdheight - (vim.o.laststatus > 0 and 1 or 0)
+end
 
+local function get_window_config(current_window)
   local relative = config.relative
   local is_relative = config.relative == "win"
   local win = is_relative and current_window or nil
   local col = is_relative and api.nvim_win_get_width(current_window) or vim.o.columns - 1
-  -- only skip a row when the tabline is actually drawn
-  local tabline_shown = vim.o.showtabline == 2 or (vim.o.showtabline == 1 and vim.fn.tabpagenr('$') > 1)
-  local row = (not is_relative and tabline_shown) and 1 or 0
+  local row, minimap_height = 0, nil
+  if is_relative then
+    -- the editor's height, with its winbar if it has one
+    minimap_height = vim.fn.winheight(current_window) + vim.fn.getwininfo(current_window)[1].winbar
+  else
+    row, minimap_height = screen_column()
+  end
+  if config.max_minimap_height then
+    minimap_height = math.min(minimap_height, config.max_minimap_height)
+  end
 
   return {
     relative = relative,
     win = win,
     anchor = "NE",
     width = config.minimap_width + 4,
-    height = minimap_height - 2,
+    height = math.max(minimap_height - 2, 1),
     row = row,
     col = col,
     focusable = false,
