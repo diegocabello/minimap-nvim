@@ -321,10 +321,10 @@ end
 -- caught by screen position instead. While it moves the editor, vim.g.scrolling is
 -- set, so other plugins can treat that cursor move as scrolling.
 
-local dragging = false
-local drag_top = 1
+local held = false -- dragging
 
-local function line_at_mouse()
+-- The minimap, and the row of it (from 0) the mouse is on; nil if it is not on it, unless dragging.
+local function row_at_mouse()
   local ok, cw_win = pcall(require, "minimap.codewindow.window")
   if not ok then return nil end
   local mm = cw_win.get_minimap_window()
@@ -335,21 +335,16 @@ local function line_at_mouse()
   local pos = api.nvim_win_get_position(mm.window) -- outer top-left, border included
   local h, w = api.nvim_win_get_height(mm.window), api.nvim_win_get_width(mm.window)
   local row, col = m.screenrow - 1, m.screencol - 1
-  if col < pos[2] or col > pos[2] + w + 1 then return nil end
-  if not dragging and (row < pos[1] or row > pos[1] + h + 1) then return nil end
-  local r = math.max(0, math.min(h - 1, row - pos[1] - 1))
-  -- the minimap re-scrolls to follow the editor; hold its top steady while dragging
-  local top = dragging and drag_top or vim.fn.line("w0", mm.window)
-  return mm, top + r, top
+  if not held and (col < pos[2] or col > pos[2] + w + 1 or row < pos[1] or row > pos[1] + h + 1) then return nil end
+  return mm, math.max(0, math.min(h - 1, row - pos[1] - 1))
 end
 
-local function scroll_to(mm, mm_line)
-  local buf = api.nvim_win_get_buf(mm.parent_win)
-  local target = math.min((mm_line - 1) * 4 + 1, api.nvim_buf_line_count(buf))
+-- Shows the editor from a line on, with its cursor in the middle.
+local function scroll_to(mm, first)
   vim.g.scrolling = true
   api.nvim_win_call(mm.parent_win, function()
-    api.nvim_win_set_cursor(0, { target, 0 })
-    vim.cmd("normal! zz")
+    local half = math.floor((vim.fn.line("w$") - vim.fn.line("w0")) / 2)
+    vim.fn.winrestview({ topline = first, lnum = math.min(first + half, vim.fn.line("$")), col = 0, leftcol = 0 })
   end)
   -- cleared a little later: CursorMoved fires after scheduled callbacks have run
   vim.defer_fn(function() vim.g.scrolling = nil end, 100)
@@ -357,16 +352,28 @@ end
 
 local function mouse(key)
   return function()
-    if key == "<LeftMouse>" then dragging = false end
-    local mm, line, top = line_at_mouse()
-    if key == "<LeftMouse>" then dragging, drag_top = mm ~= nil, top or 1 end
-    if not dragging then return key end
-    if key == "<LeftRelease>" then dragging = false end
-    vim.schedule(function()
-      if mm and api.nvim_win_is_valid(mm.parent_win) then
-        api.nvim_set_current_win(mm.parent_win)
-        scroll_to(mm, line)
+    if key == "<LeftMouse>" then held = false end
+    local mm, row = row_at_mouse()
+    if not held and (key ~= "<LeftMouse>" or not mm) then return key end
+    if not mm then
+      held = false
+      return ""
+    end
+    local place = require("minimap.codewindow.place")
+    local first
+    if key == "<LeftMouse>" then
+      held, first = true, place.grab(mm, row)
+    else
+      first = place.drag(mm, row)
+      if key == "<LeftRelease>" then
+        held = false
+        place.release()
       end
+    end
+    vim.schedule(function()
+      if not api.nvim_win_is_valid(mm.parent_win) then return end
+      api.nvim_set_current_win(mm.parent_win)
+      if first then scroll_to(mm, first) end
     end)
     return ""
   end

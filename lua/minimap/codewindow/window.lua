@@ -4,37 +4,14 @@ local utils = require('minimap.codewindow.utils')
 local minimap_txt = require('minimap.codewindow.text')
 local minimap_hl = require('minimap.codewindow.highlight')
 local config = require('minimap.codewindow.config').get()
+local place = require('minimap.codewindow.place').place
 local window = nil
 
 local api = vim.api
 local defer = vim.schedule
 
 local function center_minimap()
-  local topline = utils.get_top_line(window.parent_win)
-  local botline = utils.get_bot_line(window.parent_win)
-
-  local difference = math.ceil((botline - topline) / 4)
-
-  local top_y = math.floor(topline / 4)
-  local bot_y = top_y + difference - 1
-
-  local minimap_top = utils.get_top_line(window.window)
-  local minimap_bot = utils.get_bot_line(window.window)
-
-  local top_diff = top_y - minimap_top;
-  local bot_diff = minimap_bot - bot_y;
-
-  local diff = top_diff - bot_diff;
-  if math.abs(diff) <= 1 then
-    return
-  end
-  if diff < 0 then
-    diff = math.ceil(diff / 2)
-  else
-    diff = math.floor(diff / 2)
-  end
-
-  utils.scroll_window(window.window, diff)
+  place(window)
 end
 
 local function display_screen_bounds()
@@ -126,8 +103,8 @@ local function setup_minimap_autocmds(parent_buf, on_switch_window, on_cursor_mo
   api.nvim_create_autocmd(config.events, {
     buffer = parent_buf,
     callback = function()
-      -- once the changes pause, not for every key
-      if pending then pending:stop() end
+      -- a few times a second while changes come in, not for every key
+      if pending then return end
       pending = vim.defer_fn(function()
         pending = nil
         if window and api.nvim_win_is_valid(window.parent_win) then

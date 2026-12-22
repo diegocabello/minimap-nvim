@@ -1,10 +1,12 @@
 # minimap-nvim
 
+![minimap-nvim: syntax colors, line numbers, click and drag, git changes, errors and search matches on the minimap](assets/minimap.gif)
+
 A minimap on Neovim's right edge. One plugin, no dependencies. It is built on [codewindow.nvim](https://github.com/gorbit99/codewindow.nvim) by gorbit99, which is bundled, and adds:
 
 - **Real columns for it.** An empty split sits under the minimap, so text wraps before the minimap instead of running under it.
 - **Line labels.** The border shows the source lines the minimap covers. The editor's first, last and cursor lines are labeled at their rows.
-- **Click and drag.** Clicking or dragging on the minimap scrolls the editor. While it does, `vim.g.scrolling` is set, so other plugins can tell that the cursor moved by scrolling.
+- **Click and drag.** Clicking or dragging on the minimap scrolls the editor, and the box that shows your screen stays under the mouse. While it does, `vim.g.scrolling` is set, so other plugins can tell that the cursor moved by scrolling.
 - **Git changes.** Added, changed and deleted lines are marked on the minimap's right edge as you type, compared with git's index (like `git diff`). On by default.
 - **Search matches.** Highlighted on the minimap while the editor highlights them, so `:nohlsearch` clears both.
 - **Errors and warnings.** Lines with diagnostics are marked on the minimap's left edge.

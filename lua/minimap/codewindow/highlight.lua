@@ -161,13 +161,13 @@ end
 function M.color(window, lines, parsed)
   local region, minimap = window.region, window.buffer
   local buffer = region.buffer
-  local tick = api.nvim_buf_get_changedtick(buffer)
+  local count = api.nvim_buf_line_count(buffer)
   local job = {}
   window.color_job = job
   local function stopped()
     return window.color_job ~= job or not api.nvim_buf_is_valid(minimap) or not api.nvim_buf_is_valid(buffer)
       or not api.nvim_win_is_valid(window.parent_win) or api.nvim_win_get_buf(window.parent_win) ~= buffer
-      or api.nvim_buf_get_changedtick(buffer) ~= tick
+      or api.nvim_buf_line_count(buffer) ~= count -- changes inside lines are left to the next drawing
   end
 
   local parser, syntax
@@ -281,10 +281,7 @@ function M.display_screen_bounds(window)
     end
   end
 
-  local center = math.floor((top_y + bot_y) / 2) + 1
-  if api.nvim_win_is_valid(window.window) then
-    api.nvim_win_set_cursor(window.window, { center, 0 })
-  end
+  require("minimap.codewindow.place").place(window)
 end
 
 function M.display_cursor(window)
