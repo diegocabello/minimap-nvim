@@ -5,6 +5,9 @@ A minimap on Neovim's right edge, built on [codewindow.nvim](https://github.com/
 - **Real columns for it.** An empty split sits under the minimap, so text wraps before the minimap instead of running under it.
 - **Line labels.** The border shows the source lines the minimap covers. The editor's first, last and cursor lines are labeled at their rows.
 - **Click and drag.** Clicking or dragging on the minimap scrolls the editor. While it does, `vim.g.scrolling` is set, so other plugins can tell that the cursor moved by scrolling.
+- **Git changes.** Added, changed and deleted lines are marked on the minimap's right edge as you type, compared with git's index (like `git diff`). On by default.
+- **Search matches.** Highlighted on the minimap while the editor highlights them, so `:nohlsearch` clears both.
+- **Errors and warnings.** Lines with diagnostics are marked on the minimap's left edge.
 
 ## Use
 
@@ -43,8 +46,13 @@ vim.g.minimap = {
   keybinds = true,                     -- codewindow's <leader>m keys
   label_color = "#ffffff",
   mouse = true,                        -- click/drag to scroll
+  git = true,                          -- show git changes; false turns them off
+  search = true,                       -- highlight search matches
+  diagnostics = true,                  -- show errors and warnings
 }
 ```
+
+The git colors are the highlight groups `MinimapGitAdd`, `MinimapGitChange` and `MinimapGitDelete`, which follow your color scheme's `Added`, `Changed` and `Removed`. Search matches use `MinimapSearch`, which follows `Search`.
 
 ## License
 

@@ -2,7 +2,9 @@
 --   * real columns reserved for it (an empty split it covers), so text wraps before it;
 --   * labels on its border: the source lines it covers, and the editor's first,
 --     last and cursor lines at their rows;
---   * click and drag on it to scroll the editor.
+--   * click and drag on it to scroll the editor;
+--   * the lines changed since git's index, down its right edge;
+--   * the matches of the last search, while 'hlsearch' shows them.
 -- vim.g.minimap configures it (before the plugin loads); see M.config.
 local M = {}
 local api = vim.api
@@ -15,7 +17,7 @@ M.config = {
     use_treesitter = true,
     screen_bounds = "lines",
     show_cursor = true,
-    use_git = false, -- no git add/delete column on the minimap's right edge
+    use_git = false, -- drawn here instead; see git below
     -- pinned to the editor's right edge, over the filler split
     relative = "editor",
   },
@@ -25,6 +27,12 @@ M.config = {
   label_color = "#ffffff",
   -- Click and drag on the minimap to scroll the editor.
   mouse = true,
+  -- Show added, changed and deleted lines on the minimap's right edge.
+  git = true,
+  -- Highlight search matches on the minimap while the editor highlights them.
+  search = true,
+  -- Show the lines with errors and warnings on the minimap's left edge (codewindow's use_lsp).
+  diagnostics = true,
 }
 
 -- The filler -------------------------------------------------------------------
@@ -67,6 +75,134 @@ local function ensure_filler()
   wo.fillchars = "eob: "
 end
 
+-- Git changes --------------------------------------------------------------------
+-- The buffer, unsaved edits included, against the file in git's index (what `git
+-- diff` compares with). Each minimap row is 4 lines, one braille dot each: added and
+-- changed lines in the first column right of the text, deletions in the second.
+
+local git_ns = api.nvim_create_namespace("MinimapGit")
+local git_base = {} -- buffer -> the file's text in the index
+local git_drawn -- what the marks on the minimap were drawn from
+local DOTS = { 0x01, 0x02, 0x04, 0x40 } -- the left dots of a braille cell, top to bottom
+
+local function git_draw(mm)
+  local buf = api.nvim_win_get_buf(mm.parent_win)
+  local base = git_base[buf]
+  local tick, mm_tick = api.nvim_buf_get_changedtick(buf), api.nvim_buf_get_changedtick(mm.buffer)
+  local d = git_drawn
+  if d and d.buf == buf and d.base == base and d.tick == tick and d.mm == mm.buffer and d.mm_tick == mm_tick then
+    return
+  end
+  git_drawn = { buf = buf, base = base, tick = tick, mm = mm.buffer, mm_tick = mm_tick }
+  api.nvim_buf_clear_namespace(mm.buffer, git_ns, 0, -1)
+  if not base then return end
+
+  local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+  local rows = {} -- minimap row -> { dots, highlight } for each column
+  local function mark(line, col, hl)
+    local row = math.floor((line - 1) / 4)
+    rows[row] = rows[row] or {}
+    local cell = rows[row][col] or { 0, hl }
+    cell[1] = bit.bor(cell[1], DOTS[(line - 1) % 4 + 1])
+    if hl == "MinimapGitChange" then cell[2] = hl end
+    rows[row][col] = cell
+  end
+  local diff = vim.text and vim.text.diff or vim.diff
+  for _, hunk in ipairs(diff(base, text, { result_type = "indices" })) do
+    local _, removed, first, added = unpack(hunk)
+    if added == 0 then
+      mark(math.max(first, 1), 2, "MinimapGitDelete")
+    else
+      local hl = removed == 0 and "MinimapGitAdd" or "MinimapGitChange"
+      for line = first, first + added - 1 do mark(line, 1, hl) end
+    end
+  end
+
+  local last = api.nvim_buf_line_count(mm.buffer) - 1
+  local text_end = 2 + require("codewindow.config").get().minimap_width
+  for row, cells in pairs(rows) do
+    for col, cell in pairs(cells) do
+      if row <= last then
+        api.nvim_buf_set_extmark(mm.buffer, git_ns, row, 0, {
+          virt_text = { { vim.fn.nr2char(0x2800 + cell[1]), cell[2] } },
+          virt_text_win_col = text_end + col - 1,
+        })
+      end
+    end
+  end
+end
+
+-- Reads the buffer's file from the index, then calls done.
+local function git_read(buf, done)
+  if vim.bo[buf].buftype ~= "" or vim.fn.executable("git") == 0 then return end
+  local path = vim.uv.fs_realpath(api.nvim_buf_get_name(buf))
+  if not path then return end
+  vim.system({ "git", "show", ":./" .. vim.fs.basename(path) }, { cwd = vim.fs.dirname(path) }, function(out)
+    vim.schedule(function()
+      if not api.nvim_buf_is_valid(buf) then return end
+      local base = out.code == 0 and out.stdout or nil -- nil: not in a repository, or untracked
+      if base and vim.bo[buf].fileformat == "dos" then base = base:gsub("\r\n", "\n") end
+      if base and base:sub(-1) ~= "\n" then base = base .. "\n" end
+      git_base[buf] = base
+      done()
+    end)
+  end)
+end
+
+-- Search matches -----------------------------------------------------------------
+
+local search_ns = api.nvim_create_namespace("MinimapSearch")
+local search_drawn -- what the marks on the minimap were drawn from
+local MAX_MATCHES = 10000
+
+-- The pattern the editor highlights now, or nil. match() has no 'smartcase', so it is applied here.
+local function search_pattern()
+  local pattern = vim.fn.getreg("/")
+  if not vim.o.hlsearch or vim.v.hlsearch == 0 or pattern == "" then return nil end
+  if vim.o.ignorecase and vim.o.smartcase and pattern:gsub("\\.", ""):find("%u") then pattern = "\\C" .. pattern end
+  return pattern
+end
+
+local function search_draw(mm)
+  local buf = api.nvim_win_get_buf(mm.parent_win)
+  local pattern = search_pattern()
+  local key = { buf, api.nvim_buf_get_changedtick(buf), mm.buffer, api.nvim_buf_get_changedtick(mm.buffer),
+    pattern or false, vim.o.ignorecase }
+  if vim.deep_equal(key, search_drawn) then return end
+  search_drawn = key
+  api.nvim_buf_clear_namespace(mm.buffer, search_ns, 0, -1)
+  if not pattern then return end
+
+  local config = require("codewindow.config").get()
+  local cell_width = config.width_multiplier * 2 -- characters of the source in one minimap cell
+  local tab = vim.go.tabstop - 1
+  local last_row = api.nvim_buf_line_count(mm.buffer) - 1
+  local total = api.nvim_buf_line_count(buf)
+  local seen, count = {}, 0
+  for from = 1, total, 1000 do
+    local ok, matches = pcall(vim.fn.matchbufline, buf, pattern, from, math.min(from + 999, total))
+    if not ok then return end
+    for _, m in ipairs(matches) do
+      count = count + 1
+      if count > MAX_MATCHES then return end
+      local row = math.floor((m.lnum - 1) / 4)
+      local before = api.nvim_buf_get_text(buf, m.lnum - 1, 0, m.lnum - 1, m.byteidx, {})[1]
+      local col = #before + select(2, before:gsub("\t", "")) * tab
+      -- a match past the minimap's width is shown in its last cell
+      local first = math.min(math.floor(col / cell_width), config.minimap_width - 1)
+      local last = math.min(math.floor((col + math.max(#m.text, 1) - 1) / cell_width), config.minimap_width - 1)
+      local id = row .. ":" .. first .. ":" .. last
+      if row <= last_row and not seen[id] then
+        seen[id] = true
+        -- two cells of diagnostics come first; every cell is a 3-byte braille character
+        api.nvim_buf_set_extmark(mm.buffer, search_ns, row, (first + 2) * 3, {
+          end_col = (last + 3) * 3, hl_group = "MinimapSearch", priority = 5000,
+        })
+      end
+    end
+  end
+end
+
 -- Labels -------------------------------------------------------------------------
 -- The minimap's border shows the source-line range it covers (top-left = first
 -- line, bottom-left = last line; each minimap row is 4 lines), and small floats on
@@ -93,6 +229,8 @@ local function update()
     close_labels()
     return
   end
+  if M.config.git then git_draw(mm) end
+  if M.config.search then search_draw(mm) end
   local total = api.nvim_buf_line_count(api.nvim_win_get_buf(mm.parent_win))
 
   -- Viewport labels: editor's first/last visible line, drawn on the minimap's
@@ -256,6 +394,7 @@ function M.setup(config)
   if ready then return end
   ready = true
   local codewindow = require("codewindow")
+  if M.config.codewindow.use_lsp == nil then M.config.codewindow.use_lsp = M.config.diagnostics end
   codewindow.setup(M.config.codewindow)
   if M.config.keybinds then codewindow.apply_default_keybinds() end
 
@@ -263,7 +402,13 @@ function M.setup(config)
   local function on(events, callback, pattern)
     api.nvim_create_autocmd(events, { group = group, callback = callback, pattern = pattern })
   end
-  local function highlight() api.nvim_set_hl(0, "CodewindowRangeLabel", { fg = M.config.label_color }) end
+  local function highlight()
+    api.nvim_set_hl(0, "CodewindowRangeLabel", { fg = M.config.label_color })
+    api.nvim_set_hl(0, "MinimapGitAdd", { link = "Added", default = true })
+    api.nvim_set_hl(0, "MinimapGitChange", { link = "Changed", default = true })
+    api.nvim_set_hl(0, "MinimapGitDelete", { link = "Removed", default = true })
+    api.nvim_set_hl(0, "MinimapSearch", { link = "Search", default = true })
+  end
   highlight()
   on("ColorScheme", highlight)
 
@@ -285,11 +430,21 @@ function M.setup(config)
     local fw = filler_win()
     if real <= 1 and fw then pcall(api.nvim_win_close, fw, true) end
   end)
-  on({ "WinScrolled", "WinResized", "VimResized", "BufEnter", "WinEnter", "CursorMoved", "TextChanged", "InsertLeave", "WinClosed" },
+  on({ "WinScrolled", "WinResized", "VimResized", "BufEnter", "WinEnter", "CursorMoved", "TextChanged", "InsertLeave", "WinClosed",
+    "CmdlineLeave", "DiagnosticChanged" },
     function()
       -- double-schedule so this runs after codewindow's own deferred redraw/recenter
       vim.schedule(function() vim.schedule(update) end)
     end)
+
+  if M.config.git then
+    local function read(event) git_read(event.buf, update) end
+    on({ "BufEnter", "BufWritePost" }, read)
+    -- the index can change outside the buffer: from a shell, or by staging in gitsigns
+    on("FocusGained", function() git_read(api.nvim_get_current_buf(), update) end)
+    on("User", function() git_read(api.nvim_get_current_buf(), update) end, "GitSignsChanged")
+    on("BufWipeout", function(event) git_base[event.buf] = nil end)
+  end
 
   -- :Minimap on|off|toggle
   api.nvim_create_user_command("Minimap", function(o)
