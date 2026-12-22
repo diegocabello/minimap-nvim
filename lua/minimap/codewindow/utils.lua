@@ -25,6 +25,45 @@ function M.flag_to_char(flag)
   return braille_chars:sub(flag * 3 + 1, (flag + 1) * 3)
 end
 
+-- Lines first (0-based) to last, without what is far past the minimap's width.
+function M.get_lines(buffer, first, last, config)
+  local lines = api.nvim_buf_get_lines(buffer, first, last, false)
+  local most = config.minimap_width * config.width_multiplier * 2 * 4 -- 4 bytes to a character at most
+  for i, line in ipairs(lines) do
+    if #line > most then lines[i] = line:sub(1, most) end
+  end
+  return lines
+end
+
+-- Iterates over the characters of a line that are not white space, up to a column:
+-- the byte each starts at, from 1, and the column it is in, from 0.
+function M.columns(line, tabstop, limit)
+  local byte, col, size = 0, 0, #line
+  return function()
+    while byte < size and col < limit do
+      byte = byte + 1
+      local c = line:byte(byte)
+      if c == 9 then
+        col = col + tabstop - col % tabstop
+      elseif c < 0x80 or c >= 0xC0 then -- not the rest of a UTF-8 character
+        col = col + 1
+        if c > 32 then return byte, col - 1 end
+      end
+    end
+  end
+end
+
+-- The column of a byte, both as above; limit if it is past it.
+function M.column(line, byte, tabstop, limit)
+  local col = 0
+  for i = 1, math.min(byte - 1, #line) do
+    local c = line:byte(i)
+    if c == 9 then col = col + tabstop - col % tabstop elseif c < 0x80 or c >= 0xC0 then col = col + 1 end
+    if col >= limit then return limit end
+  end
+  return col
+end
+
 function M.get_top_line(window)
   if window then
     return get_line('w0', window)

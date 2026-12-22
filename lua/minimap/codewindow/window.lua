@@ -58,6 +58,7 @@ local function scroll_parent_window(amount)
 end
 
 local augroup
+local pending -- timer for an update
 
 function M.close_minimap()
   if api.nvim_buf_is_valid(window.buffer) then
@@ -111,6 +112,8 @@ local function setup_minimap_autocmds(parent_buf, on_switch_window, on_cursor_mo
     buffer = parent_buf,
     callback = function()
       defer(function()
+        if not window then return end
+        minimap_txt.follow(window)
         center_minimap()
         display_screen_bounds()
         if api.nvim_win_is_valid(window.window) then
@@ -123,9 +126,14 @@ local function setup_minimap_autocmds(parent_buf, on_switch_window, on_cursor_mo
   api.nvim_create_autocmd(config.events, {
     buffer = parent_buf,
     callback = function()
-      defer(function()
-        minimap_txt.update_minimap(api.nvim_win_get_buf(window.parent_win), window)
-      end)
+      -- once the changes pause, not for every key
+      if pending then pending:stop() end
+      pending = vim.defer_fn(function()
+        pending = nil
+        if window and api.nvim_win_is_valid(window.parent_win) then
+          minimap_txt.update_minimap(api.nvim_win_get_buf(window.parent_win), window)
+        end
+      end, 80)
     end,
     group = augroup,
   })
@@ -256,7 +264,7 @@ function M.create_window(buffer, on_switch_window, on_cursor_move)
   else
     local minimap_buf = api.nvim_create_buf(false, true)
     api.nvim_buf_set_name(minimap_buf, 'CodeWindow')
-    api.nvim_buf_set_option(minimap_buf, 'filetype', 'Codewindow')
+    api.nvim_set_option_value("filetype", "Codewindow", { buf = minimap_buf })
 
     local minimap_win = api.nvim_open_win(minimap_buf, false, get_window_config(current_window))
 

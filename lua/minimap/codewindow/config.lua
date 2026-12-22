@@ -6,6 +6,7 @@ local config = {
   exclude_filetypes = { "help" },
   max_lines = nil,
   max_minimap_height = nil,
+  max_kb = 256, -- draw at most this much of the file at once, around the screen
   minimap_width = 20,
   use_lsp = true,
   use_treesitter = true,
@@ -15,7 +16,7 @@ local config = {
   screen_bounds = "lines",
   window_border = "single",
   relative = "win",
-  events = { "TextChanged", "InsertLeave", "DiagnosticChanged", "FileWritePost" },
+  events = { "TextChanged", "TextChangedI", "InsertLeave", "DiagnosticChanged", "FileWritePost" },
 }
 
 function M.get()

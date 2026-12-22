@@ -6,15 +6,14 @@ local highlighter = require("vim.treesitter.highlighter")
 
 local hl_namespace
 local screenbounds_namespace
-local diagnostic_namespace
 local cursor_namespace
+local colored = {} -- see has_color
 
 local api = vim.api
 
 function M.setup()
   hl_namespace = api.nvim_create_namespace("codewindow.highlight")
   screenbounds_namespace = api.nvim_create_namespace("codewindow.screenbounds")
-  diagnostic_namespace = api.nvim_create_namespace("codewindow.diagnostic")
   cursor_namespace = api.nvim_create_namespace("codewindow.cursor")
 
   api.nvim_set_hl(0, "CodewindowBackground", { link = "Normal", default = true })
@@ -23,162 +22,204 @@ function M.setup()
   api.nvim_set_hl(0, "CodewindowError", { link = "DiagnosticSignError", default = true })
   api.nvim_set_hl(0, "CodewindowUnderline", { underline = true, sp = "#ffffff", default = true })
   api.nvim_set_hl(0, "CodewindowBoundsBackground", { link = "CursorLine", default = true })
+  api.nvim_create_autocmd({ "ColorScheme", "Syntax" }, {
+    group = api.nvim_create_augroup("MinimapColors", {}),
+    callback = function() colored = {} end,
+  })
 end
 
-local function create_hl_namespaces(buffer)
-  api.nvim_buf_clear_namespace(buffer, hl_namespace, 0, -1)
-  api.nvim_buf_clear_namespace(buffer, screenbounds_namespace, 0, -1)
-  api.nvim_buf_clear_namespace(buffer, diagnostic_namespace, 0, -1)
+-- Removes the marks on minimap rows; writing over the rows alone would keep them.
+function M.clear(buffer, first, last)
+  for _, ns in ipairs({ hl_namespace, screenbounds_namespace, cursor_namespace }) do
+    api.nvim_buf_clear_namespace(buffer, ns, first, last)
+  end
 end
 
-local function most_commons(highlight)
-  local max = 0
-  for _, count in pairs(highlight) do
-    if count > max then
-      max = count
-    end
-  end
+-- Colors ---------------------------------------------------------------------------
+-- Each cell gets the group most of its characters are shown in: by treesitter when it
+-- highlights the buffer, embedded languages included, else by :syntax. Worked out in
+-- short slices, the rows on the screen first, so the editor never waits for it.
 
-  local result = {}
-  for entry, count in pairs(highlight) do
-    if count == max then
-      table.insert(result, entry)
-    end
-  end
+local SLICE = 4 -- ms of work before letting the editor go on
+local ROWS = 16 -- minimap rows worked out at a time
 
-  -- pairs() has no fixed order; of tied groups the last one drawn shows, so put
-  -- the most specific one (function.call over function) last
-  table.sort(result, function(a, b)
-    if #a ~= #b then return #a < #b end
-    return a < b
+-- Whether a group has a color of its own; one without leaves the color under it.
+local function has_color(group)
+  if colored[group] == nil then
+    local id = vim.fn.synIDtrans(api.nvim_get_hl_id_by_name(group))
+    colored[group] = vim.fn.synIDattr(id, 'fg') ~= '' or vim.fn.synIDattr(id, 'reverse') == '1'
+  end
+  return colored[group]
+end
+
+-- Every tree of a parser, the ones embedded in others after them, always in the same order.
+local function each_tree(parser, visit)
+  local trees = {}
+  for _, tree in pairs(parser:trees()) do trees[#trees + 1] = tree end
+  table.sort(trees, function(a, b)
+    local _, _, a_byte = a:root():start()
+    local _, _, b_byte = b:root():start()
+    return a_byte < b_byte
   end)
-
-  return result
+  for _, tree in ipairs(trees) do visit(tree, parser:lang()) end
+  local children = parser:children()
+  local languages = vim.tbl_keys(children)
+  table.sort(languages)
+  for _, language in ipairs(languages) do each_tree(children[language], visit) end
 end
 
--- A treesitter node's range, from 1, with its last column inclusive. A node that ends
--- at the start of a line ends at the end of the line before it instead.
-local function node_range(node, lines)
-  local start_row, start_col, end_row, end_col = node:range()
-  if end_col == 0 then
-    return start_row + 1, start_col + 1, end_row, math.max(#(lines[end_row] or ""), 1)
-  end
-  return start_row + 1, start_col + 1, end_row + 1, end_col
-end
-
-function M.extract_highlighting(buffer, lines)
-  if not config.use_treesitter or not api.nvim_buf_is_valid(buffer) then
-    return
-  end
-
-  local buf_highlighter = highlighter.active[buffer]
-
-  if buf_highlighter == nil then
-    return
-  end
-
-  local line_count = #lines
-  local minimap_width = config.minimap_width
-  local minimap_height = math.ceil(line_count / 4)
-  local width_multiplier = config.width_multiplier
-  local minimap_char_width = minimap_width * width_multiplier * 2
-
-  local highlights = {}
-  for _ = 1, minimap_height do
-    local line = {}
-    for _ = 1, minimap_width do
-      table.insert(line, {})
-    end
-    table.insert(highlights, line)
-  end
-
-  -- nvim 0.12 parses injections (e.g. <script> in html) only for the visible range;
-  -- parse the whole buffer so the minimap sees every injected tree.
-  pcall(function() buf_highlighter.tree:parse(true) end)
-
-  buf_highlighter.tree:for_each_tree(function(tstree, tree)
-    if not tstree then
-      return
-    end
-
-    local root = tstree:root()
-
-    local query = buf_highlighter:get_query(tree:lang())
-
-    if not query:query() then
-      return
-    end
-
-    local iter = query:query():iter_captures(root, buf_highlighter.bufnr, 0, line_count + 1)
-
-    for capture, node, _ in iter do
-      -- hl_cache fills lazily (nvim 0.10+); ask for the id so off-screen captures count
-      local hl = query.get_hl_from_capture and query:get_hl_from_capture(capture) or query.hl_cache[capture]
-      if hl then
-        local c = query._query.captures[capture]
-        if c ~= nil then
-          local start_row, start_col, end_row, end_col = node_range(node, lines)
-
-          for y = start_row, end_row do
-            for x = start_col, math.min(end_col, minimap_char_width) do
-              local minimap_x, minimap_y = utils.buf_to_minimap(x, y)
-              highlights[minimap_y][minimap_x][c] = (highlights[minimap_y][minimap_x][c] or 0) + 1
-            end
+-- groups[line][byte]: what lines first (0-based) to last are shown in, lines[1] being line `from`.
+local function treesitter_groups(buffer, parser, lines, from, first, last)
+  local groups = {}
+  for row = first, last - 1 do groups[row] = {} end
+  each_tree(parser, function(tree, language)
+    local query = vim.treesitter.query.get(language, 'highlights')
+    local root = tree:root()
+    local root_first, _, root_last = root:range()
+    if not query or root_last < first or root_first >= last then return end
+    -- later captures go over earlier ones, as in the editor
+    for id, node in query:iter_captures(root, buffer, first, last) do
+      local name = query.captures[id]
+      local group = '@' .. name .. '.' .. language
+      if name:sub(1, 1) ~= '_' and has_color(group) then
+        local start_row, start_col, end_row, end_col = node:range()
+        for row = math.max(start_row, first), math.min(end_row, last - 1) do
+          local line, line_groups = lines[row - from + 1] or '', groups[row]
+          for byte = (row == start_row and start_col or 0) + 1, math.min(row == end_row and end_col or #line, #line) do
+            line_groups[byte] = group
           end
         end
       end
     end
-  end, true)
-
-  for y = 1, minimap_height do
-    for x = 1, minimap_width do
-      highlights[y][x] = most_commons(highlights[y][x])
-    end
-  end
-
-  return highlights
+  end)
+  return groups
 end
 
-local function contains_group(cell, group)
-  for i, v in ipairs(cell) do
-    if v == group then
-      return i
-    end
-  end
-  return nil
-end
-
-function M.apply_highlight(highlights, buffer, lines)
-  local minimap_height = math.ceil(#lines / 4)
-  local minimap_width = config.minimap_width
-
-  create_hl_namespaces(buffer)
-
-  if highlights ~= nil then
-    for y = 1, minimap_height do
-      for x = 1, minimap_width do
-        for _, group in ipairs(highlights[y][x]) do
-          if group ~= "" then
-            local end_x = x
-            while end_x < minimap_width do
-              local pos = contains_group(highlights[y][end_x + 1], group)
-              if not pos then
-                break
-              end
-              end_x = end_x + 1
-              highlights[y][x][pos] = ""
-            end
-            api.nvim_buf_add_highlight(buffer, hl_namespace, "@" .. group, y - 1, (x - 1) * 3 + 6, end_x * 3 + 6)
-          end
+local function syntax_groups(window, lines, from, first, last, tabstop)
+  local groups = {}
+  local limit = config.minimap_width * config.width_multiplier * 2
+  api.nvim_win_call(window.parent_win, function()
+    for row = first, last - 1 do
+      local line, line_groups, previous, group = lines[row - from + 1] or '', {}, -1, nil
+      for byte in utils.columns(line, tabstop, limit) do
+        -- one lookup for each run of word characters, and one for each other character
+        if byte ~= previous + 1 or not (line:find('^[%w_][%w_]', previous)) then
+          local name = vim.fn.synIDattr(vim.fn.synID(row + 1, byte, 1), 'name')
+          group = name ~= '' and has_color(name) and name or nil
         end
+        line_groups[byte], previous = group, byte
+      end
+      groups[row] = line_groups
+    end
+  end)
+  return groups
+end
+
+local function color_row(minimap, row, lines, from, groups, tabstop)
+  local width, cell_width = config.minimap_width, config.width_multiplier * 2
+  local counts, order = {}, {}
+  for y = row * 4, row * 4 + 3 do
+    local line, line_groups = lines[y - from + 1], groups[y]
+    if not line or not line_groups then break end
+    for byte, col in utils.columns(line, tabstop, width * cell_width) do
+      local group = line_groups[byte]
+      if group then
+        local cell = math.floor(col / cell_width) + 1
+        if not counts[cell] then counts[cell], order[cell] = {}, {} end
+        if not counts[cell][group] then
+          counts[cell][group] = 0
+          table.insert(order[cell], group)
+        end
+        counts[cell][group] = counts[cell][group] + 1
       end
     end
   end
-
-  for y = 1, minimap_height do
-    api.nvim_buf_add_highlight(buffer, diagnostic_namespace, "CodewindowError", y - 1, 0, 3)
-    api.nvim_buf_add_highlight(buffer, diagnostic_namespace, "CodewindowWarn", y - 1, 3, 6)
+  api.nvim_buf_clear_namespace(minimap, hl_namespace, row, row + 1)
+  local start, current
+  for cell = 1, width + 1 do
+    local best
+    -- of groups with as many characters, the one that comes first in the text
+    for _, group in ipairs(order[cell] or {}) do
+      if not best or counts[cell][group] > counts[cell][best] then best = group end
+    end
+    if best ~= current then
+      if current then
+        -- two cells of diagnostics come first; every cell is a 3-byte braille character
+        api.nvim_buf_set_extmark(minimap, hl_namespace, row, (start + 1) * 3, {
+          end_col = (cell + 1) * 3, hl_group = current, priority = 4000,
+        })
+      end
+      start, current = cell, best
+    end
   end
+  for column, group in ipairs({ 'CodewindowError', 'CodewindowWarn' }) do
+    api.nvim_buf_set_extmark(minimap, hl_namespace, row, (column - 1) * 3, { end_col = column * 3, hl_group = group })
+  end
+end
+
+-- Colors the region drawn, whose lines are given. A later call stops an earlier one.
+function M.color(window, lines, parsed)
+  local region, minimap = window.region, window.buffer
+  local buffer = region.buffer
+  local tick = api.nvim_buf_get_changedtick(buffer)
+  local job = {}
+  window.color_job = job
+  local function stopped()
+    return window.color_job ~= job or not api.nvim_buf_is_valid(minimap) or not api.nvim_buf_is_valid(buffer)
+      or not api.nvim_win_is_valid(window.parent_win) or api.nvim_win_get_buf(window.parent_win) ~= buffer
+      or api.nvim_buf_get_changedtick(buffer) ~= tick
+  end
+
+  local parser, syntax
+  local active = config.use_treesitter and highlighter.active[buffer]
+  if active then
+    parser = active.tree
+    local range = { region.first, region.last }
+    if not parsed and not parser:is_valid(false, range) then
+      if vim.fn.has('nvim-0.11') == 1 then
+        parser:parse(range, function(err)
+          if not err then vim.schedule(function() if not stopped() then M.color(window, lines, true) end end) end
+        end)
+        return
+      end
+      pcall(parser.parse, parser, range)
+    end
+  else
+    syntax = vim.g.syntax_on and vim.b[buffer].current_syntax
+  end
+
+  local tabstop = vim.bo[buffer].tabstop
+  local first_row, last_row = region.first / 4, math.ceil(region.last / 4) - 1
+  local top = math.floor(utils.get_top_line(window.window) - 1)
+  local start = first_row + math.floor(math.max(math.min(top, last_row) - first_row, 0) / ROWS) * ROWS
+  local work = coroutine.create(function()
+    local since = vim.uv.hrtime()
+    for pass = 1, 2 do -- from the screen to the end, then what is before it
+      for row = pass == 1 and start or first_row, pass == 1 and last_row or start - 1, ROWS do
+        local first, last = row * 4, math.min((row + ROWS) * 4, region.last)
+        local groups = {}
+        if parser then
+          groups = treesitter_groups(buffer, parser, lines, region.first, first, last)
+        elseif syntax then
+          groups = syntax_groups(window, lines, region.first, first, last, tabstop)
+        end
+        for r = row, math.min(row + ROWS - 1, last_row) do
+          color_row(minimap, r, lines, region.first, groups, tabstop)
+        end
+        if vim.uv.hrtime() - since > SLICE * 1e6 then
+          coroutine.yield()
+          since = vim.uv.hrtime()
+        end
+      end
+    end
+  end)
+  local function step()
+    if stopped() then return end
+    local ok, err = coroutine.resume(work)
+    if not ok then return vim.notify('minimap: ' .. err, vim.log.levels.DEBUG) end
+    if coroutine.status(work) ~= 'dead' then vim.defer_fn(step, 1) end
+  end
+  step()
 end
 
 function M.display_screen_bounds(window)
@@ -259,7 +300,11 @@ function M.display_cursor(window)
   end
   local cursor = api.nvim_win_get_cursor(window.parent_win)
 
-  local minimap_x, minimap_y = utils.buf_to_minimap(cursor[2] + 1, cursor[1])
+  local buffer = api.nvim_win_get_buf(window.parent_win)
+  local limit = config.minimap_width * config.width_multiplier * 2
+  local column = utils.column(utils.get_lines(buffer, cursor[1] - 1, cursor[1], config)[1] or '', cursor[2] + 1,
+    vim.bo[buffer].tabstop, limit)
+  local minimap_x, minimap_y = utils.buf_to_minimap(math.min(column, limit - 1) + 1, cursor[1])
 
   minimap_x = minimap_x + 2 - 1
   minimap_y = minimap_y - 1

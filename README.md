@@ -8,6 +8,7 @@ A minimap on Neovim's right edge. One plugin, no dependencies. It is built on [c
 - **Git changes.** Added, changed and deleted lines are marked on the minimap's right edge as you type, compared with git's index (like `git diff`). On by default.
 - **Search matches.** Highlighted on the minimap while the editor highlights them, so `:nohlsearch` clears both.
 - **Errors and warnings.** Lines with diagnostics are marked on the minimap's left edge.
+- **Fast in big files.** It draws only the part of a big file around you, and works out colors in the background, a few milliseconds at a time.
 
 ## Use
 
@@ -37,7 +38,7 @@ git clone https://github.com/diegocabello/minimap-nvim ~/.local/share/nvim/site/
 
 It starts by itself; `setup()` is only needed to change options.
 
-The minimap's colors come from treesitter, so they show in files where treesitter highlighting is on. Neovim does that by itself for a few languages, such as Lua; for others, install their parsers (with [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), for example) and call `vim.treesitter.start()`.
+The minimap is colored like the text: by treesitter where its highlighting is on, embedded languages included, and by Vim's `:syntax` elsewhere. Git changes are not shown in files over 1 MB.
 
 ## Configure
 
@@ -52,6 +53,7 @@ require("minimap").setup({
   git = true,                          -- show git changes; false turns them off
   search = true,                       -- highlight search matches
   diagnostics = true,                  -- show errors and warnings
+  max_kb = 256,                        -- draw at most this much of a file at once
 })
 ```
 

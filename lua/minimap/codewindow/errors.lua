@@ -2,53 +2,22 @@ local M = {}
 
 local utils = require 'minimap.codewindow.utils'
 
-local diagnostic = vim.diagnostic
+local severity = vim.diagnostic.severity
 
-function M.get_lsp_errors(buffer)
-  local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, true)
-  local error_lines = {}
-  for _ = 1, #lines do
-    table.insert(error_lines, { warn = false, err = false })
-  end
-
-  local errors = diagnostic.get(buffer, { severity = { min = diagnostic.severity.WARN } })
-  for _, v in ipairs(errors) do
-    if v.severity == diagnostic.severity.WARN then
-      if v.lnum + 1 <= #error_lines then
-        error_lines[v.lnum + 1].warn = true
-      end
-    else
-      if v.lnum + 1 <= #error_lines then
-        error_lines[v.lnum + 1].err = true
-      end
+-- The error and warning columns of the minimap rows for lines first (0-based) to last,
+-- by row from 1. Rows without either are left out.
+function M.get_lsp_errors(buffer, first, last)
+  local rows = {}
+  for _, d in ipairs(vim.diagnostic.get(buffer, { severity = { min = severity.WARN } })) do
+    if d.lnum >= first and d.lnum < last then
+      local row = math.floor((d.lnum - first) / 4) + 1
+      rows[row] = rows[row] or { 0, 0 }
+      local column = d.severity == severity.ERROR and 1 or 2
+      rows[row][column] = bit.bor(rows[row][column], bit.lshift(1, (d.lnum - first) % 4))
     end
   end
-
-  local error_text = {}
-  for i = 1, #error_lines + 3, 4 do
-    local err_flag = 0
-    local warn_flag = 0
-
-    local flags = { 1, 2, 4, 8 }
-
-    for di = 0, 3 do
-      if error_lines[i + di] then
-        if error_lines[i + di].err then
-          err_flag = err_flag + flags[di + 1]
-        end
-        if error_lines[i + di].warn then
-          warn_flag = warn_flag + flags[di + 1]
-        end
-      end
-    end
-
-    local err_char = utils.flag_to_char(err_flag)
-    local warn_char = utils.flag_to_char(warn_flag)
-
-    table.insert(error_text, err_char .. warn_char)
-  end
-
-  return error_text
+  for row, flags in pairs(rows) do rows[row] = utils.flag_to_char(flags[1]) .. utils.flag_to_char(flags[2]) end
+  return rows
 end
 
 return M

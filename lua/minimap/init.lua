@@ -32,6 +32,8 @@ M.config = {
   search = true,
   -- Show the lines with errors and warnings on the minimap's left edge (codewindow's use_lsp).
   diagnostics = true,
+  -- Draw at most this many KB of a file at once, around the screen, so big files stay fast.
+  max_kb = 256,
 }
 
 -- The filler -------------------------------------------------------------------
@@ -82,6 +84,7 @@ end
 local git_ns = api.nvim_create_namespace("MinimapGit")
 local git_base = {} -- buffer -> the file's text in the index
 local git_drawn -- what the marks on the minimap were drawn from
+local GIT_MAX_KB = 1024 -- bigger files are not compared
 local DOTS = { 0x01, 0x02, 0x04, 0x40 } -- the left dots of a braille cell, top to bottom
 
 local function git_draw(mm)
@@ -94,7 +97,7 @@ local function git_draw(mm)
   end
   git_drawn = { buf = buf, base = base, tick = tick, mm = mm.buffer, mm_tick = mm_tick }
   api.nvim_buf_clear_namespace(mm.buffer, git_ns, 0, -1)
-  if not base then return end
+  if not base or api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > GIT_MAX_KB * 1024 then return end
 
   local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
   local rows = {} -- minimap row -> { dots, highlight } for each column
@@ -134,6 +137,7 @@ end
 -- Reads the buffer's file from the index, then calls done.
 local function git_read(buf, done)
   if vim.bo[buf].buftype ~= "" or vim.fn.executable("git") == 0 then return end
+  if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > GIT_MAX_KB * 1024 then return end
   local path = vim.uv.fs_realpath(api.nvim_buf_get_name(buf))
   if not path then return end
   vim.system({ "git", "show", ":./" .. vim.fs.basename(path) }, { cwd = vim.fs.dirname(path) }, function(out)
@@ -163,30 +167,32 @@ local function search_pattern()
 end
 
 local function search_draw(mm)
-  local buf = api.nvim_win_get_buf(mm.parent_win)
+  local buf, region = api.nvim_win_get_buf(mm.parent_win), mm.region
+  if not region or region.buffer ~= buf then return end
   local pattern = search_pattern()
   local key = { buf, api.nvim_buf_get_changedtick(buf), mm.buffer, api.nvim_buf_get_changedtick(mm.buffer),
-    pattern or false, vim.o.ignorecase }
+    pattern or false, vim.o.ignorecase, region.first, region.last }
   if vim.deep_equal(key, search_drawn) then return end
   search_drawn = key
   api.nvim_buf_clear_namespace(mm.buffer, search_ns, 0, -1)
   if not pattern then return end
 
   local config = require("minimap.codewindow.config").get()
+  local utils = require("minimap.codewindow.utils")
   local cell_width = config.width_multiplier * 2 -- characters of the source in one minimap cell
-  local tab = vim.go.tabstop - 1
+  local limit, tabstop = config.minimap_width * cell_width, vim.bo[buf].tabstop
   local last_row = api.nvim_buf_line_count(mm.buffer) - 1
-  local total = api.nvim_buf_line_count(buf)
+  local total = math.min(region.last, api.nvim_buf_line_count(buf))
   local seen, count = {}, 0
-  for from = 1, total, 1000 do
+  local lines = utils.get_lines(buf, region.first, total, config)
+  for from = region.first + 1, total, 1000 do
     local ok, matches = pcall(vim.fn.matchbufline, buf, pattern, from, math.min(from + 999, total))
     if not ok then return end
     for _, m in ipairs(matches) do
       count = count + 1
       if count > MAX_MATCHES then return end
       local row = math.floor((m.lnum - 1) / 4)
-      local before = api.nvim_buf_get_text(buf, m.lnum - 1, 0, m.lnum - 1, m.byteidx, {})[1]
-      local col = #before + select(2, before:gsub("\t", "")) * tab
+      local col = utils.column(lines[m.lnum - region.first] or "", m.byteidx + 1, tabstop, limit)
       -- a match past the minimap's width is shown in its last cell
       local first = math.min(math.floor(col / cell_width), config.minimap_width - 1)
       local last = math.min(math.floor((col + math.max(#m.text, 1) - 1) / cell_width), config.minimap_width - 1)
@@ -395,6 +401,8 @@ function M.setup(config)
   M.config = vim.tbl_deep_extend("force", M.config, vim.g.minimap or {}, config or {})
   local codewindow = require("minimap.codewindow")
   if M.config.codewindow.use_lsp == nil then M.config.codewindow.use_lsp = M.config.diagnostics end
+  if M.config.codewindow.max_kb == nil then M.config.codewindow.max_kb = M.config.max_kb end
+  require("minimap.codewindow.text").on_drawn = function() vim.schedule(update) end
   codewindow.setup(M.config.codewindow)
   if M.config.keybinds then codewindow.apply_default_keybinds() end
 
@@ -430,8 +438,8 @@ function M.setup(config)
     local fw = filler_win()
     if real <= 1 and fw then pcall(api.nvim_win_close, fw, true) end
   end)
-  on({ "WinScrolled", "WinResized", "VimResized", "BufEnter", "WinEnter", "CursorMoved", "TextChanged", "InsertLeave", "WinClosed",
-    "CmdlineLeave", "DiagnosticChanged" },
+  on({ "WinScrolled", "WinResized", "VimResized", "BufEnter", "WinEnter", "CursorMoved", "TextChanged", "TextChangedI", "InsertLeave",
+    "WinClosed", "CmdlineLeave", "DiagnosticChanged" },
     function()
       -- double-schedule so this runs after codewindow's own deferred redraw/recenter
       vim.schedule(function() vim.schedule(update) end)
