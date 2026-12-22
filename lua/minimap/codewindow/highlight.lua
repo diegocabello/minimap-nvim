@@ -46,6 +46,13 @@ local function most_commons(highlight)
     end
   end
 
+  -- pairs() has no fixed order; of tied groups the last one drawn shows, so put
+  -- the most specific one (function.call over function) last
+  table.sort(result, function(a, b)
+    if #a ~= #b then return #a < #b end
+    return a < b
+  end)
+
   return result
 end
 
