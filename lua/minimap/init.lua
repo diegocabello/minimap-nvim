@@ -272,7 +272,7 @@ local function update()
       api.nvim_buf_set_extmark(lf.buf, frame_ns, 0, 0, { end_col = #text, hl_group = "CodewindowRangeLabel" })
       local cfg = {
         relative = "win", win = mm.window, row = screen_row, col = -1,
-        width = #text, height = 1, focusable = false, style = "minimal",
+        width = #text, height = 1, focusable = false, style = "minimal", border = "none", -- whatever 'winborder' is
         zindex = zindex + (i == 3 and 1 or 0), noautocmd = true,
       }
       if lf.win and api.nvim_win_is_valid(lf.win) then

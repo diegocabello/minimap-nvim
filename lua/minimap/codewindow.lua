@@ -704,7 +704,8 @@ function M.close_minimap()
 end
 
 local function get_window_config(current_window)
-  local minimap_height = vim.fn.winheight(current_window)
+  -- the editor's height, with its winbar if it has one
+  local minimap_height = vim.fn.winheight(current_window) + vim.fn.getwininfo(current_window)[1].winbar
   if config.max_minimap_height then
     minimap_height = math.min(minimap_height, config.max_minimap_height)
   end
