@@ -17,26 +17,34 @@ A minimap on Neovim's right edge. One plugin, no dependencies. It is built on [c
 
 Needs Neovim 0.10 or newer; tested on 0.12.1 and a 0.14 development build.
 
-With Neovim's own packages:
+With [lazy.nvim](https://github.com/folke/lazy.nvim):
+
+```lua
+{ "diegocabello/minimap-nvim", opts = {} }
+```
+
+With `vim.pack` (Neovim 0.12 or newer), in `init.lua`:
+
+```lua
+vim.pack.add({ "https://github.com/diegocabello/minimap-nvim" })
+```
+
+By hand:
 
 ```sh
 git clone https://github.com/diegocabello/minimap-nvim ~/.local/share/nvim/site/pack/plugins/start/minimap-nvim
 ```
 
-With lazy.nvim:
-
-```lua
-{ "diegocabello/minimap-nvim", lazy = false }
-```
+It starts by itself; `setup()` is only needed to change options.
 
 The minimap's colors come from treesitter, so they show in files where treesitter highlighting is on. Neovim does that by itself for a few languages, such as Lua; for others, install their parsers (with [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), for example) and call `vim.treesitter.start()`.
 
 ## Configure
 
-Set `vim.g.minimap` in `init.lua`; the defaults are at the top of `lua/minimap/init.lua`:
+Pass options as lazy.nvim's `opts`, or call `setup()` in `init.lua`. The defaults are at the top of `lua/minimap/init.lua`:
 
 ```lua
-vim.g.minimap = {
+require("minimap").setup({
   codewindow = { minimap_width = 20 }, -- see lua/minimap/codewindow/config.lua
   keybinds = true,                     -- <leader>mo/mc/mm open, close, toggle; mf focus
   label_color = "#ffffff",
@@ -44,8 +52,10 @@ vim.g.minimap = {
   git = true,                          -- show git changes; false turns them off
   search = true,                       -- highlight search matches
   diagnostics = true,                  -- show errors and warnings
-}
+})
 ```
+
+Or set `vim.g.minimap` to the same table.
 
 The git colors are the highlight groups `MinimapGitAdd`, `MinimapGitChange` and `MinimapGitDelete`, which follow your color scheme's `Added`, `Changed` and `Removed`. Search matches use `MinimapSearch`, which follows `Search`.
 

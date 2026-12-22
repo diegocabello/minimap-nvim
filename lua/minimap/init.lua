@@ -5,7 +5,7 @@
 --   * click and drag on it to scroll the editor;
 --   * the lines changed since git's index, down its right edge;
 --   * the matches of the last search, while 'hlsearch' shows them.
--- vim.g.minimap configures it (before the plugin loads); see M.config.
+-- setup() or vim.g.minimap configures it; see M.config.
 local M = {}
 local api = vim.api
 
@@ -387,11 +387,12 @@ end
 
 -- Setup ------------------------------------------------------------------------------
 
+-- Runs once, from the plugin manager or init.lua, or else by itself (plugin/minimap.lua).
 local ready = false
 function M.setup(config)
-  M.config = vim.tbl_deep_extend("force", M.config, config or {})
   if ready then return end
   ready = true
+  M.config = vim.tbl_deep_extend("force", M.config, vim.g.minimap or {}, config or {})
   local codewindow = require("minimap.codewindow")
   if M.config.codewindow.use_lsp == nil then M.config.codewindow.use_lsp = M.config.diagnostics end
   codewindow.setup(M.config.codewindow)
@@ -455,6 +456,13 @@ function M.setup(config)
   if M.config.mouse then
     for _, key in ipairs({ "<LeftMouse>", "<LeftDrag>", "<LeftRelease>" }) do
       vim.keymap.set({ "n", "v", "i" }, key, mouse(key), { expr = true, desc = "Minimap click/drag scroll" })
+    end
+  end
+
+  -- set up after startup: the first buffer has been entered already
+  if vim.v.vim_did_enter == 1 then
+    for _, name in ipairs({ "MinimapOpen", "Minimap" }) do
+      api.nvim_exec_autocmds("BufEnter", { group = name, buffer = api.nvim_get_current_buf() })
     end
   end
 end

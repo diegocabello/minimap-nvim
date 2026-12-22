@@ -60,6 +60,7 @@ function M.setup(config)
   minimap_hl.setup()
 
   api.nvim_create_autocmd({ 'BufEnter', 'WinEnter' }, {
+    group = api.nvim_create_augroup('MinimapOpen', {}),
     callback = function()
       local filetype = vim.bo.filetype
       local should_open = false
